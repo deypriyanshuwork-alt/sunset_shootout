@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Sunset Shootout</title>
+    <style>
+        body { margin: 0; overflow: hidden; background-color: #000; color: white; font-family: 'Courier New', Courier, monospace; display: flex; justify-content: center; align-items: center; height: 100vh; }
+        
+        #startScreen { position: absolute; z-index: 30; background: #111; width: 100vw; height: 100vh; display: flex; flex-direction: column; justify-content: center; align-items: center; }
+        #startScreen h1 { color: #ff4e00; font-size: 60px; text-shadow: 0 0 20px #ff4e00; margin-bottom: 20px; }
+        
+        #lobby { display: none; position: absolute; z-index: 10; background: rgba(0,0,0,0.9); padding: 40px; border: 2px solid #ff4e00; border-radius: 10px; text-align: center; }
+        input, button { display: block; width: 100%; margin: 10px 0; padding: 10px; font-family: inherit; font-size: 16px; box-sizing: border-box; }
+        button { background: #ff4e00; color: white; border: none; cursor: pointer; font-weight: bold; border-radius: 4px; }
+        button:hover { background: #ec9f05; }
+        
+        #gameContainer { display: none; position: relative; }
+        #gameCanvas { background: linear-gradient(to bottom, #ff5100, #ff9d00); cursor: none; box-shadow: 0 0 30px rgba(0,0,0,0.9); }
+        .shake { animation: shake 0.2s cubic-bezier(.36,.07,.19,.97) both; }
+        @keyframes shake { 10%, 90% { transform: translate3d(-2px, 2px, 0); } 20%, 80% { transform: translate3d(4px, -4px, 0); } }
+        
+        #gameOverScreen { display: none; position: absolute; z-index: 20; background: rgba(0,0,0,0.95); padding: 50px; border: 2px solid #ff4e00; border-radius: 10px; text-align: center; top: 50%; left: 50%; transform: translate(-50%, -50%); }
+    </style>
+</head>
+<body>
+
+<div id="startScreen">
+    <h1>SUNSET SHOOTOUT</h1>
+    <p style="color: #ffd700; font-family: Impact, sans-serif; font-size: 22px; letter-spacing: 6px; margin-top: -10px; margin-bottom: 30px;">DIRECTED BY PRIYANSHU DEY</p>
+    
+    <div style="background: rgba(0,0,0,0.5); padding: 15px 30px; border-radius: 8px; margin-bottom: 30px; text-align: center; border: 1px solid #ff4e00;">
+        <p style="margin: 5px 0; font-weight: bold;">[ LEFT CLICK ]: FIRE WEAPON</p>
+        <p style="margin: 5px 0; font-weight: bold; color: #ffd700;">[ RIGHT CLICK ]: RELOAD 1 BULLET</p>
+    </div>
+    
+    <button id="btnEnter" style="width: 200px; font-size: 20px;">ENTER GAME</button>
+</div>
+
+<div id="lobby">
+    <h2 style="color: #ff4e00;">TOWN SQUARE</h2>
+    <input type="text" id="usernameInput" placeholder="Enter Username..." maxlength="12">
+    <hr style="border-color: #333; margin: 20px 0;">
+    <button id="btnMatchmake">Find Random Match</button>
+    <button id="btnCreate">Create Private Room</button>
+    <div style="display:flex; gap:10px;">
+        <input type="text" id="roomCodeInput" placeholder="Room Code">
+        <button id="btnJoin">Join</button>
+    </div>
+    <p id="lobbyMessage" style="color: #ff4e00;"></p>
+</div>
+
+<div id="gameOverScreen">
+    <h1 id="winnerText" style="color: #ff4e00; font-size: 40px; margin-bottom: 10px;"></h1>
+    <p style="color: #fff; font-size: 20px; margin-bottom: 30px;">Takes the match!</p>
+    <button id="btnLobby" style="padding: 15px 30px; font-size: 18px;">Play Again</button>
+</div>
+
+<div id="gameContainer">
+    <canvas id="gameCanvas" width="1000" height="600"></canvas>
+</div>
+
+<script src="/socket.io/socket.io.js"></script>
+<script>
+    const socket = io();
+    const canvas = document.getElementById('gameCanvas');
+    const ctx = canvas.getContext('2d');
+    
+    const startScreen = document.getElementById('startScreen');
+    const lobby = document.getElementById('lobby');
+    const gameContainer = document.getElementById('gameContainer');
+    const lobbyMsg = document.getElementById('lobbyMessage');
+    const gameOverScreen = document.getElementById('gameOverScreen');
+    
+    const sfxShoot = new Audio('assets/shoot.mp3');
+    const sfxHit = new Audio('assets/hit.mp3');
+    const sfxEmpty = new Audio('assets/empty.mp3');
+    const sfxReload = new Audio('assets/reload.mp3'); 
+    const bgm = new Audio('assets/bgm.mp3'); bgm.loop = true; bgm.volume = 0.4;
+    const winMusic = new Audio('assets/win.mp3'); winMusic.volume = 0.7;
+
+    function playSound(audioBuffer) { let s = audioBuffer.cloneNode(); s.volume = 0.6; s.play().catch(()=>{}); }
+
+    document.getElementById('btnEnter').onclick = () => {
+        startScreen.style.display = 'none'; lobby.style.display = 'block';
+        bgm.play().catch(e => console.log("Audio play prevented"));
+    };
+
+    const SUN = { x: 500, y: 250, radius: 70 };
+    const TREES = [ { x: 100, y: 360, w: 50, h: 240 }, { x: 220, y: 340, w: 70, h: 260 }, { x: 350, y: 380, w: 40, h: 220 }, { x: 700, y: 320, w: 80, h: 280 }, { x: 850, y: 350, w: 60, h: 250 } ];
+    
+    let myId = null;
+    let gameState = { targets: {}, players: {} };
+    let particles = []; let dust = [];
+    let parallaxClouds = [{x: 100, y: 100, speed: 0.2, s: 1}, {x: 600, y: 150, speed: 0.3, s: 0.8}, {x: -200, y: 80, speed: 0.1, s: 1.2}];
+
+    for(let i=0; i<30; i++) dust.push({ x: Math.random()*1000, y: Math.random()*600, speedY: -0.2 - Math.random()*0.3, drift: Math.random()*Math.PI*2 });
+
+    let mouseX = canvas.width / 2; let mouseY = canvas.height / 2;
+    let bullets = 6; let cylinderRotation = 0; let isRecoiling = false; let isReloading = false;let roundAnnouncement = "";
+    let roundAnnouncementTimer = 0;
+	
+    function getPlayerData() { return { username: document.getElementById('usernameInput').value || 'Drifter' }; }
+
+    document.getElementById('btnCreate').onclick = () => { socket.emit('create_room', getPlayerData()); };
+    document.getElementById('btnJoin').onclick = () => { socket.emit('join_room', { roomId: document.getElementById('roomCodeInput').value.toUpperCase(), playerData: getPlayerData() }); };
+    document.getElementById('btnMatchmake').onclick = () => { lobbyMsg.innerText = "Searching..."; socket.emit('find_match', getPlayerData()); };
+
+    socket.on('room_created', (code) => { lobbyMsg.innerText = `Code: ${code}. Waiting...`; });
+    socket.on('error_message', (msg) => { lobbyMsg.innerText = msg; });
+    socket.on('update_players', (players) => {
+        if (Object.keys(players).length === 2) {
+            lobby.style.display = 'none'; gameContainer.style.display = 'block'; myId = socket.id;
+        }
+    });
+
+    socket.on('sync_game', (data) => { gameState = data; });
+    
+    socket.on('target_hit', (data) => {
+        playSound(sfxHit);
+        for(let i=0; i<20; i++) particles.push({ x: data.hitX, y: data.hitY, vx: (Math.random()-0.5)*12, vy: (Math.random()-0.5)*12, life: 1 });
+    });
+
+    socket.on('round_won', (data) => {
+        // Flash the screen
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.3)'; 
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        
+        // Trigger subtle announcement
+        roundAnnouncement = `${data.winnerName.toUpperCase()} TAKES THE ROUND`;
+        roundAnnouncementTimer = 150; // Show for ~2.5 seconds
+        
+        // Instantly reload gun for the new round
+        bullets = 6;
+        isReloading = false;
+        isRecoiling = false;
+        cylinderRotation = 0;
+    });
+
+    socket.on('game_over', (data) => {
+        bgm.pause(); winMusic.play();
+        gameContainer.style.pointerEvents = 'none'; 
+        gameOverScreen.style.display = 'block';
+        document.getElementById('winnerText').innerText = `${data.winnerName.toUpperCase()}`;
+    });
+    
+    document.getElementById('btnLobby').onclick = () => { window.location.reload(); };
+    socket.on('player_disconnected', () => { alert("Opponent left."); window.location.reload(); });
+
+    canvas.addEventListener('mousemove', (e) => {
+        const rect = canvas.getBoundingClientRect();
+        mouseX = e.clientX - rect.left; mouseY = e.clientY - rect.top;
+    });
+
+    setInterval(() => {
+        if (myId && gameContainer.style.display === 'block') {
+            socket.emit('client_state', { x: mouseX, y: mouseY, bullets, isRecoiling, isReloading, rotation: cylinderRotation });
+        }
+    }, 16);
+
+    // LEFT CLICK TO SHOOT
+    canvas.addEventListener('mousedown', (e) => {
+        if (e.button !== 0) return; 
+        if (bullets > 0 && !isRecoiling && !isReloading) {
+            bullets--; isRecoiling = true; cylinderRotation += Math.PI / 3; 
+            playSound(sfxShoot);
+            canvas.classList.add('shake'); setTimeout(() => canvas.classList.remove('shake'), 200);
+            socket.emit('shoot', { x: mouseX, y: mouseY });
+            setTimeout(() => isRecoiling = false, 300);
+        } else if (bullets === 0 && !isRecoiling && !isReloading) {
+            playSound(sfxEmpty);
+        }
+    });
+
+    // RIGHT CLICK TO RELOAD ENTIRE CYLINDER
+    window.addEventListener('contextmenu', (e) => {
+        e.preventDefault(); // Prevent browser context menu from appearing
+        
+        if (gameContainer.style.display === 'block' && bullets < 6 && !isReloading && !isRecoiling) {
+            isReloading = true;
+            playSound(sfxReload);
+            
+            // Spin animation over 1.5 seconds
+            let spinInterval = setInterval(() => { 
+                cylinderRotation += Math.PI / 8; 
+            }, 30);
+            
+            // 1.5-second time penalty for a full reload
+            setTimeout(() => {
+                clearInterval(spinInterval);
+                bullets = 6;
+                isReloading = false;
+            }, 1500); 
+        }
+    });
+
+    function drawVectorBird(ctx, t) {
+        ctx.fillStyle = '#050505'; ctx.beginPath(); ctx.arc(12, 0, 4, 0, Math.PI * 2);
+        let flap = Math.sin(t.time * 8) * 12; 
+        ctx.moveTo(10, 0); ctx.quadraticCurveTo(0, flap - 15, -15, flap - 5); 
+        ctx.lineTo(-5, 2); ctx.lineTo(-20, 5); ctx.lineTo(-5, 6); 
+        ctx.quadraticCurveTo(0, -flap + 10, -10, -flap + 5); ctx.fill();
+    }
+
+    function drawVectorTree(ctx, x, y, w, h) {
+        ctx.fillStyle = '#0a0a0a';
+        ctx.beginPath(); ctx.moveTo(x + w/2, y); ctx.lineTo(x, y + h*0.5); ctx.lineTo(x + w, y + h*0.5); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(x + w/2, y + h*0.2); ctx.lineTo(x - w*0.1, y + h*0.7); ctx.lineTo(x + w*1.1, y + h*0.7); ctx.fill();
+        ctx.beginPath(); ctx.moveTo(x + w/2, y + h*0.4); ctx.lineTo(x - w*0.2, y + h); ctx.lineTo(x + w*1.2, y + h); ctx.fill();
+        ctx.fillRect(x + w*0.4, y + h, w*0.2, h*0.2);
+    }
+
+    function draw() {
+        if (gameContainer.style.display !== 'block') { requestAnimationFrame(draw); return; }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // Parallax Clouds
+        ctx.fillStyle = 'rgba(255, 200, 100, 0.1)';
+        for (let c of parallaxClouds) {
+            c.x += c.speed; if (c.x > canvas.width + 100) c.x = -200;
+            ctx.beginPath(); ctx.arc(c.x, c.y, 40*c.s, 0, Math.PI * 2); ctx.arc(c.x+30*c.s, c.y-10*c.s, 50*c.s, 0, Math.PI*2); ctx.fill();
+        }
+
+        // Glowing Sun
+        ctx.shadowBlur = 40; ctx.shadowColor = '#fffcd1'; ctx.fillStyle = '#fffcd1';
+        ctx.beginPath(); ctx.arc(SUN.x, SUN.y, SUN.radius, 0, Math.PI * 2); ctx.fill(); ctx.shadowBlur = 0;
+
+        // Birds
+        for (let id in gameState.targets) {
+            let t = gameState.targets[id];
+            ctx.save(); ctx.translate(t.x, t.y);
+            if (t.isDead) ctx.rotate(t.y * 0.05); else if (t.vx < 0) ctx.scale(-1, 1);
+            drawVectorBird(ctx, t); ctx.restore();
+        }
+
+        // Deepest Layer Hills
+        ctx.fillStyle = '#220b14'; ctx.beginPath();
+        ctx.moveTo(0, canvas.height); ctx.lineTo(0, canvas.height - 120); ctx.lineTo(300, canvas.height - 250); 
+        ctx.lineTo(600, canvas.height - 150); ctx.lineTo(900, canvas.height - 280); 
+        ctx.lineTo(canvas.width, canvas.height - 180); ctx.lineTo(canvas.width, canvas.height); ctx.fill();
+
+        // Midground Hills
+        ctx.fillStyle = '#14060c'; ctx.beginPath();
+        ctx.moveTo(0, canvas.height); ctx.lineTo(0, canvas.height - 80); ctx.lineTo(200, canvas.height - 180); 
+        ctx.lineTo(450, canvas.height - 100); ctx.lineTo(750, canvas.height - 220); 
+        ctx.lineTo(canvas.width, canvas.height - 120); ctx.lineTo(canvas.width, canvas.height); ctx.fill();
+
+        // Foreground Hills
+        ctx.fillStyle = '#050102'; ctx.beginPath();
+        ctx.moveTo(0, canvas.height); ctx.lineTo(0, canvas.height - 40); ctx.lineTo(250, canvas.height - 120); 
+        ctx.lineTo(500, canvas.height - 60); ctx.lineTo(800, canvas.height - 150); 
+        ctx.lineTo(canvas.width, canvas.height - 80); ctx.lineTo(canvas.width, canvas.height); ctx.fill();
+
+        // Dense Vector Trees
+        for (let tree of TREES) drawVectorTree(ctx, tree.x, tree.y, tree.w, tree.h);
+
+        // Dust Particles
+        ctx.fillStyle = 'rgba(255, 200, 150, 0.4)';
+        for (let d of dust) {
+            d.y += d.speedY; d.drift += 0.02; d.x += Math.sin(d.drift) * 0.5;
+            if (d.y < 0) { d.y = canvas.height; d.x = Math.random()*canvas.width; }
+            ctx.beginPath(); ctx.arc(d.x, d.y, 1.5, 0, Math.PI*2); ctx.fill();
+        }
+
+        // Explosion Particles
+        for (let i = particles.length - 1; i >= 0; i--) {
+            let p = particles[i]; p.x += p.vx; p.y += p.vy; p.life -= 0.05;
+            if (p.life <= 0) particles.splice(i, 1);
+            else { ctx.fillStyle = `rgba(255, 200, 50, ${p.life})`; ctx.beginPath(); ctx.arc(p.x, p.y, 4, 0, Math.PI * 2); ctx.fill(); }
+        }
+
+	// Subtle Round Win Announcement
+        if (roundAnnouncementTimer > 0) {
+            roundAnnouncementTimer--;
+            // Fades out as the timer approaches 0
+            ctx.fillStyle = `rgba(255, 78, 0, ${Math.min(1, roundAnnouncementTimer / 60)})`; 
+            ctx.font = 'bold 32px Courier New';
+            ctx.textAlign = 'center';
+            ctx.fillText(roundAnnouncement, canvas.width / 2, canvas.height / 2 - 50);
+        }
+
+        // Main UI Title
+        ctx.fillStyle = 'rgba(0, 0, 0, 0.5)';
+        ctx.fillRect(canvas.width/2 - 150, 0, 300, 60);
+        ctx.fillStyle = '#ff4e00'; ctx.font = 'bold 24px Courier New'; ctx.textAlign = 'center';
+        ctx.fillText("SUNSET SHOOTOUT", canvas.width/2, 25);
+        ctx.fillStyle = '#fff'; ctx.font = '14px Courier New';
+        ctx.fillText("FIRST TO 2 WINS", canvas.width/2, 45); // UPDATED TO FIRST TO 2
+
+        // Players UI
+        let playerIndex = 0;
+        for (let id in gameState.players) {
+            let p = gameState.players[id];
+            let isMe = (id === myId);
+            let isLeftPlayer = (playerIndex === 0); 
+            let drawColor = isMe ? '#00FFFF' : '#FF00FF';
+
+            // Crosshair
+            ctx.strokeStyle = drawColor; ctx.lineWidth = 2;
+            ctx.beginPath(); ctx.arc(p.x, p.y, 12, 0, Math.PI * 2); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(p.x - 20, p.y); ctx.lineTo(p.x + 20, p.y); ctx.stroke();
+            ctx.beginPath(); ctx.moveTo(p.x, p.y - 20); ctx.lineTo(p.x, p.y + 20); ctx.stroke();
+            
+            ctx.fillStyle = drawColor; ctx.font = '12px Courier New'; ctx.textAlign = 'left';
+            ctx.fillText(p.username, p.x + 18, p.y - 10);
+
+            // Score & Rounds UI
+            let uiX = isLeftPlayer ? 20 : canvas.width - 20;
+            ctx.textAlign = isLeftPlayer ? 'left' : 'right';
+            ctx.fillStyle = '#fff';
+            
+            ctx.font = 'bold 18px Courier New'; 
+            ctx.fillText(`${p.username}`, uiX, 30);
+            
+            // UPDATED: Now 2 dots for the round wins
+            for(let i=0; i<2; i++) {
+                ctx.beginPath(); ctx.arc(isLeftPlayer ? uiX + (i*20) : uiX - (i*20), 50, 6, 0, Math.PI*2);
+                ctx.fillStyle = i < p.rounds ? drawColor : 'transparent';
+                ctx.strokeStyle = drawColor; ctx.fill(); ctx.stroke();
+            }
+
+            ctx.fillStyle = '#fff';
+            ctx.fillText(`Hits: ${p.score}/6`, uiX, 80);
+
+            drawCylinder(p, isLeftPlayer);
+            playerIndex++;
+        }
+        requestAnimationFrame(draw);
+    }
+
+    function drawCylinder(playerState, isLeft) {
+        const cylX = isLeft ? 80 : canvas.width - 80; 
+        const cylY = canvas.height - 80; const radius = 35; const chamberRadius = 8;
+        let recoilY = playerState.isRecoiling ? 15 : 0;
+        ctx.save(); ctx.translate(cylX, cylY + recoilY); ctx.rotate(playerState.rotation);
+        ctx.fillStyle = '#111'; ctx.strokeStyle = '#333'; ctx.lineWidth = 3;
+        ctx.beginPath(); ctx.arc(0, 0, radius, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+        for (let i = 0; i < 6; i++) {
+            let angle = (i * Math.PI * 2) / 6;
+            let cx = Math.cos(angle) * (radius - 12); let cy = Math.sin(angle) * (radius - 12);
+            ctx.beginPath(); ctx.arc(cx, cy, chamberRadius, 0, Math.PI * 2);
+            if (i < playerState.bullets) {
+                ctx.fillStyle = '#d4af37'; ctx.fill();
+                ctx.fillStyle = '#a88520'; ctx.beginPath(); ctx.arc(cx, cy, 2, 0, Math.PI * 2); ctx.fill();
+            } else { ctx.fillStyle = '#000'; ctx.fill(); }
+        }
+        ctx.restore();
+    }
+    draw();
+</script>
+</body>
+</html>
